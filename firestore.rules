@@ -1,0 +1,61 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'role', 'name', 'email']) &&
+             data.id == request.auth.uid &&
+             data.role in ['patient', 'doctor'] &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.email is string && data.email.size() > 0;
+    }
+
+    function isValidRecord(data) {
+      return data.keys().hasAll(['id', 'patientId', 'fileURL', 'type', 'createdAt']) &&
+             data.patientId == request.auth.uid &&
+             data.type in ['prescription', 'report'] &&
+             data.fileURL is string && data.fileURL.size() > 0 &&
+             data.createdAt == request.time;
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if false; // No blanket listing
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && 
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'address', 'age', 'gender', 'bloodGroup', 'degree', 'sharingEnabled']) &&
+                      (request.resource.data.role == resource.data.role); // Role is immutable
+    }
+
+    // Records collection
+    match /records/{recordId} {
+      // Patient access
+      allow read: if isSignedIn() && (
+        resource.data.patientId == request.auth.uid || 
+        (
+          get(/databases/$(database)/documents/users/$(resource.data.patientId)).data.role == 'patient' &&
+          get(/databases/$(database)/documents/users/$(resource.data.patientId)).data.sharingEnabled == true
+        )
+      );
+      
+      allow create: if isSignedIn() && isValidRecord(request.resource.data);
+      allow delete: if isSignedIn() && resource.data.patientId == request.auth.uid;
+      allow update: if false; // Records are immutable for simplicity
+    }
+  }
+}
